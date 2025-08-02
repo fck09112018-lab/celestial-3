@@ -1,0 +1,338 @@
+import React, { useRef, useEffect, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls';
+
+// Main App component for the celestial navigation trainer
+const App = () => {
+  // References for the main canvas and secondary view containers
+  const mainCanvasRef = useRef(null);
+  const equatorialViewRef = useRef(null);
+  const horizontalViewRef = useRef(null);
+
+  // State to manage user inputs and toggle controls
+  const [inputs, setInputs] = useState({
+    latitude: 15,
+    longitude: 10,
+    declination: 23.5,
+    gha: 100, // Fixed GHA for initial version
+  });
+
+  const [toggles, setToggles] = useState({
+    showTriangles: true,
+    showLabels: true,
+    showMeridiansParallels: true,
+    showHorizon: true,
+  });
+
+  const [calculatedValues, setCalculatedValues] = useState({
+    LHA: 0,
+    Hc: 0,
+    Zn: 0,
+  });
+
+  // A single useEffect hook to handle all Three.js setup and rendering
+  useEffect(() => {
+    // --- Scene Setup ---
+    if (!mainCanvasRef.current) return;
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    const renderer = new THREE.WebGLRenderer({ canvas: mainCanvasRef.current, antialias: true });
+    renderer.setSize(window.innerWidth * 0.7, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    
+    // Add orbit controls for user interaction
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.25;
+    camera.position.z = 2.5;
+
+    // Add ambient and directional lighting
+    scene.add(new THREE.AmbientLight(0x404040));
+    const directionalLight = new THREE.DirectionalLight(0xffffff, 0.5);
+    directionalLight.position.set(1, 1, 1);
+    scene.add(directionalLight);
+    
+    // --- Globe and Celestial Sphere ---
+    const globeGroup = new THREE.Group();
+    scene.add(globeGroup);
+
+    // Create a wireframe celestial sphere
+    const sphereGeometry = new THREE.SphereGeometry(1, 64, 64);
+    const sphereMaterial = new THREE.MeshBasicMaterial({ color: 0x4a4a4a, wireframe: true, transparent: true, opacity: 0.8 });
+    const celestialSphere = new THREE.Mesh(sphereGeometry, sphereMaterial);
+    globeGroup.add(celestialSphere);
+
+    // Placeholder for Earth globe
+    const earthGeometry = new THREE.SphereGeometry(0.99, 64, 64);
+    const earthMaterial = new THREE.MeshBasicMaterial({ color: 0x3366ff }); // A simple blue color for Earth
+    const earth = new THREE.Mesh(earthGeometry, earthMaterial);
+    globeGroup.add(earth);
+
+    // --- Helper Functions ---
+    const degToRad = (deg) => deg * Math.PI / 180;
+    const radToDeg = (rad) => rad * 180 / Math.PI;
+
+    // Function to convert celestial coordinates to a 3D vector
+    const celestialToVector = (dec, lha) => {
+      const phi = degToRad(90 - dec);
+      const theta = degToRad(lha);
+      const x = Math.sin(phi) * Math.cos(theta);
+      const y = Math.cos(phi);
+      const z = Math.sin(phi) * Math.sin(theta);
+      return new THREE.Vector3(x, y, z);
+    };
+
+    // Function to create a simple sphere marker
+    const createMarker = (position, color = 0xff0000, size = 0.02) => {
+      const geometry = new THREE.SphereGeometry(size, 16, 16);
+      const material = new THREE.MeshBasicMaterial({ color });
+      const marker = new THREE.Mesh(geometry, material);
+      marker.position.copy(position);
+      return marker;
+    };
+
+    // Function to create an arc between two points
+    const createArc = (start, end, color = 0xffffff, radius = 1) => {
+      const points = [];
+      const vector = new THREE.Vector3();
+      for (let i = 0; i <= 32; i++) {
+        const t = i / 32;
+        vector.copy(start).lerp(end, t).normalize().multiplyScalar(radius);
+        points.push(vector.clone());
+      }
+      const geometry = new THREE.BufferGeometry().setFromPoints(points);
+      const material = new THREE.LineBasicMaterial({ color });
+      return new THREE.Line(geometry, material);
+    };
+
+    let pzxGroup = new THREE.Group();
+    scene.add(pzxGroup);
+
+    // Function to draw all celestial objects based on state
+    const drawCelestial = () => {
+      // Clear previous celestial objects
+      pzxGroup.children.forEach(child => child.geometry.dispose());
+      pzxGroup.children.length = 0;
+
+      const { latitude, longitude, declination, gha } = inputs;
+      const { showTriangles, showHorizon } = toggles;
+
+      // Calculate the Local Hour Angle (LHA)
+      const LHA = (gha + longitude) % 360;
+
+      // Calculate the 3D vector positions for P, Z, and X
+      const P_vec = new THREE.Vector3(0, 1, 0); // North Celestial Pole
+      const Z_vec = celestialToVector(latitude, 0); // Observer's Zenith
+      const X_vec = celestialToVector(declination, LHA); // Celestial Body's GP
+
+      // Add markers for P, Z, and X
+      pzxGroup.add(createMarker(P_vec, 0xff0000, 0.03)); // P - Red
+      pzxGroup.add(createMarker(Z_vec, 0x00ff00, 0.03)); // Z - Green
+      pzxGroup.add(createMarker(X_vec, 0x0000ff, 0.03)); // X - Blue
+      
+      // Draw PZX Triangle
+      if (showTriangles) {
+        pzxGroup.add(createArc(P_vec, Z_vec, 0xffa500)); // PZ
+        pzxGroup.add(createArc(Z_vec, X_vec, 0xffa500)); // ZX
+        pzxGroup.add(createArc(P_vec, X_vec, 0xffa500)); // PX
+      }
+
+      // Draw Rational Horizon
+      if (showHorizon) {
+        // Horizon plane is perpendicular to the zenith vector
+        const horizon = new THREE.Mesh(
+          new THREE.CircleGeometry(1, 64),
+          new THREE.MeshBasicMaterial({ color: 0x008080, side: THREE.DoubleSide, transparent: true, opacity: 0.3 })
+        );
+        const up = new THREE.Vector3(0, 1, 0);
+        const axis = new THREE.Vector3().crossVectors(up, Z_vec).normalize();
+        const angle = Math.acos(up.dot(Z_vec));
+        horizon.quaternion.setFromAxisAngle(axis, angle);
+        globeGroup.add(horizon);
+        pzxGroup.add(horizon);
+      }
+      
+      // --- Sight Reduction Calculations ---
+      const latRad = degToRad(latitude);
+      const decRad = degToRad(declination);
+      const LHAd = LHA > 180 ? LHA - 360 : LHA;
+      const LHARad = degToRad(LHAd);
+      
+      // Hc Calculation (Computed Altitude)
+      const HcRad = Math.asin(
+        Math.sin(latRad) * Math.sin(decRad) +
+        Math.cos(latRad) * Math.cos(decRad) * Math.cos(LHARad)
+      );
+      const Hc = radToDeg(HcRad);
+      
+      // Zn Calculation (Azimuth)
+      const sinZn = Math.sin(LHARad) / Math.cos(HcRad);
+      const cosZn = (Math.sin(decRad) - Math.sin(latRad) * Math.sin(HcRad)) / (Math.cos(latRad) * Math.cos(HcRad));
+      const ZnRad = Math.atan2(sinZn, cosZn);
+      const Zn = (radToDeg(ZnRad) + 360) % 360;
+
+      setCalculatedValues({ LHA: LHA.toFixed(2), Hc: Hc.toFixed(2), Zn: Zn.toFixed(2) });
+    };
+
+    drawCelestial();
+    
+    // --- Animation Loop ---
+    const animate = () => {
+      requestAnimationFrame(animate);
+      controls.update();
+      pzxGroup.rotation.y += 0.001; // Auto rotation for aesthetic
+      renderer.render(scene, camera);
+    };
+
+    animate();
+
+    // Handle window resize
+    const onResize = () => {
+      camera.aspect = window.innerWidth * 0.7 / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth * 0.7, window.innerHeight);
+    };
+    window.addEventListener('resize', onResize);
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      controls.dispose();
+      renderer.dispose();
+    };
+  }, [inputs, toggles]); // Re-run effect when inputs or toggles change
+
+  // Handle changes in input fields
+  const handleInputChange = (e) => {
+    const { id, value } = e.target;
+    setInputs(prev => ({ ...prev, [id]: parseFloat(value) || 0 }));
+  };
+
+  // Handle changes in checkboxes
+  const handleToggleChange = (e) => {
+    const { id, checked } = e.target;
+    setToggles(prev => ({ ...prev, [id]: checked }));
+  };
+
+  return (
+    <div className="flex w-full h-screen font-sans bg-gray-900 text-white">
+      {/* Main 3D View */}
+      <div className="relative w-full lg:w-3/4">
+        <canvas ref={mainCanvasRef} className="block"></canvas>
+        <div className="absolute top-4 left-4 p-4 bg-gray-800 rounded-lg shadow-lg space-y-2 text-sm">
+          <h2 className="text-lg font-bold text-white">Celestial Navigation</h2>
+          <div>
+            <label className="flex items-center space-x-2">
+              <input type="checkbox" id="showTriangles" checked={toggles.showTriangles} onChange={handleToggleChange} className="form-checkbox text-purple-600" />
+              <span>Show Triangles</span>
+            </label>
+            <label className="flex items-center space-x-2">
+              <input type="checkbox" id="showLabels" checked={toggles.showLabels} onChange={handleToggleChange} className="form-checkbox text-purple-600" />
+              <span>Show Labels</span>
+            </label>
+            <label className="flex items-center space-x-2">
+              <input type="checkbox" id="showMeridiansParallels" checked={toggles.showMeridiansParallels} onChange={handleToggleChange} className="form-checkbox text-purple-600" />
+              <span>Show Meridians/Parallels</span>
+            </label>
+            <label className="flex items-center space-x-2">
+              <input type="checkbox" id="showHorizon" checked={toggles.showHorizon} onChange={handleToggleChange} className="form-checkbox text-purple-600" />
+              <span>Show Horizon</span>
+            </label>
+          </div>
+        </div>
+        <div className="absolute bottom-4 left-4 p-4 bg-gray-800 rounded-lg shadow-lg text-sm">
+          <p className="font-semibold text-white">Calculations:</p>
+          <p>LHA: {calculatedValues.LHA}°</p>
+          <p>Hc: {calculatedValues.Hc}°</p>
+          <p>Zn: {calculatedValues.Zn}°</p>
+        </div>
+      </div>
+
+      {/* Control Panel and Side Views */}
+      <div className="hidden lg:flex flex-col w-1/4 h-screen p-6 bg-gray-800 shadow-xl space-y-6 overflow-y-auto">
+        <h1 className="text-xl font-bold text-white mb-4">Controls</h1>
+        
+        {/* User Inputs */}
+        <div className="space-y-4">
+          <label className="block">
+            <span className="text-sm font-medium text-gray-300">Latitude</span>
+            <input
+              type="number"
+              id="latitude"
+              value={inputs.latitude}
+              onChange={handleInputChange}
+              className="mt-1 block w-full rounded-md bg-gray-700 border-transparent focus:border-purple-500 focus:bg-gray-900 focus:ring-0"
+              step="0.1"
+            />
+          </label>
+          <label className="block">
+            <span className="text-sm font-medium text-gray-300">Longitude</span>
+            <input
+              type="number"
+              id="longitude"
+              value={inputs.longitude}
+              onChange={handleInputChange}
+              className="mt-1 block w-full rounded-md bg-gray-700 border-transparent focus:border-purple-500 focus:bg-gray-900 focus:ring-0"
+              step="0.1"
+            />
+          </label>
+          <label className="block">
+            <span className="text-sm font-medium text-gray-300">Declination</span>
+            <input
+              type="number"
+              id="declination"
+              value={inputs.declination}
+              onChange={handleInputChange}
+              className="mt-1 block w-full rounded-md bg-gray-700 border-transparent focus:border-purple-500 focus:bg-gray-900 focus:ring-0"
+              step="0.1"
+            />
+          </label>
+          <label className="block">
+            <span className="text-sm font-medium text-gray-300">GHA</span>
+            <input
+              type="number"
+              id="gha"
+              value={inputs.gha}
+              onChange={handleInputChange}
+              className="mt-1 block w-full rounded-md bg-gray-700 border-transparent focus:border-purple-500 focus:bg-gray-900 focus:ring-0"
+              step="0.1"
+            />
+          </label>
+        </div>
+
+        {/* Secondary Views */}
+        <div className="space-y-4">
+          <h2 className="text-lg font-bold text-white">Secondary Views</h2>
+          <div className="bg-gray-700 rounded-lg p-4">
+            <h3 className="text-md font-semibold text-gray-300 mb-2">Equatorial View</h3>
+            <div ref={equatorialViewRef} className="w-full aspect-square bg-gray-900 rounded-md">
+              {/* This is a placeholder. A simple SVG or canvas could be used here to render the 2D projection. */}
+              <svg width="100%" height="100%" viewBox="0 0 100 100" className="text-gray-400">
+                <circle cx="50" cy="50" r="45" stroke="currentColor" strokeWidth="1" fill="none" />
+                <line x1="50" y1="5" x2="50" y2="95" stroke="currentColor" strokeWidth="1" />
+                <line x1="5" y1="50" x2="95" y2="50" stroke="currentColor" strokeWidth="1" />
+                <text x="55" y="48" fontSize="6">Dec</text>
+                <line x1="50" y1="50" x2="40" y2="20" stroke="red" strokeWidth="2" />
+              </svg>
+            </div>
+          </div>
+          <div className="bg-gray-700 rounded-lg p-4">
+            <h3 className="text-md font-semibold text-gray-300 mb-2">Horizontal View</h3>
+            <div ref={horizontalViewRef} className="w-full aspect-square bg-gray-900 rounded-md">
+              {/* This is a placeholder. A simple SVG or canvas could be used here to render the 2D projection. */}
+              <svg width="100%" height="100%" viewBox="0 0 100 100" className="text-gray-400">
+                <circle cx="50" cy="50" r="45" stroke="currentColor" strokeWidth="1" fill="none" />
+                <line x1="50" y1="50" x2="50" y2="5" stroke="currentColor" strokeWidth="1" />
+                <text x="52" y="25" fontSize="6">Zn</text>
+                <text x="45" y="25" fontSize="6">Hc</text>
+                <line x1="50" y1="50" x2="50" y2="20" stroke="red" strokeWidth="2" />
+                <line x1="50" y1="50" x2="70" y2="40" stroke="blue" strokeWidth="2" />
+              </svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default App;
